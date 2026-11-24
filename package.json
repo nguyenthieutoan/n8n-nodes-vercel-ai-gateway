@@ -1,0 +1,77 @@
+{
+  "name": "n8n-nodes-vercel-ai-gateway",
+  "version": "1.0.0",
+  "description": "The Ultimate Vercel AI Gateway Toolkit for n8n. Includes Multimodal Action Node, Prompt Cache & Provider-Routed Chat Model, Vector Embeddings, Native Reranker, Decisions API, and Image Generation.",
+  "license": "MIT",
+  "author": {
+    "name": "Jay Nguyen (Nguyễn Thiệu Toàn)",
+    "email": "me@nguyenthieutoan.com",
+    "url": "https://nguyenthieutoan.com"
+  },
+  "keywords": [
+    "n8n-community-node-package",
+    "vercel",
+    "vercel-ai-gateway",
+    "ai-gateway",
+    "llm",
+    "prompt-caching",
+    "provider-routing",
+    "embeddings",
+    "reranker",
+    "decisions",
+    "multimodal",
+    "zdr"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nguyenthieutoan/n8n-nodes-vercel-ai-gateway.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nguyenthieutoan/n8n-nodes-vercel-ai-gateway/issues"
+  },
+  "homepage": "https://github.com/nguyenthieutoan/n8n-nodes-vercel-ai-gateway#readme",
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && gulp build:icons",
+    "dev": "tsc --watch",
+    "test": "jest",
+    "lint": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "nodes": [
+      "dist/nodes/VercelAiGateway/VercelAiGateway.node.js",
+      "dist/nodes/VercelAiGatewayChatModel/VercelAiGatewayChatModel.node.js",
+      "dist/nodes/EmbeddingsVercelAiGateway/EmbeddingsVercelAiGateway.node.js",
+      "dist/nodes/RerankerVercelAiGateway/RerankerVercelAiGateway.node.js",
+      "dist/nodes/VercelAiGatewayDecisions/VercelAiGatewayDecisions.node.js",
+      "dist/nodes/VercelAiGatewayImage/VercelAiGatewayImage.node.js"
+    ],
+    "credentials": [
+      "dist/credentials/VercelAiGatewayCommunityApi.credentials.js"
+    ]
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  },
+  "devDependencies": {
+    "@langchain/core": "^0.2.14",
+    "@langchain/openai": "^0.2.2",
+    "@n8n/node-cli": "^0.23.0",
+    "@types/jest": "^29.0.0",
+    "@types/node": "^20.0.0",
+    "gulp": "^4.0.2",
+    "jest": "^29.0.0",
+    "jest-mock-extended": "^4.0.1",
+    "n8n-workflow": "^1.0.0",
+    "ts-jest": "^29.0.0",
+    "typescript": "^5.0.0"
+  }
+}
