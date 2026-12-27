@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-vercel-ai-gateway",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "The Ultimate Vercel AI Gateway Toolkit for n8n. Includes Multimodal Action Node, Prompt Cache & Provider-Routed Chat Model, Vector Embeddings, Native Reranker, Decisions API, and Image Generation.",
   "license": "MIT",
   "author": {
