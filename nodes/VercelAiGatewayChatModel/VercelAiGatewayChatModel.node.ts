@@ -204,7 +204,7 @@ export class VercelAiGatewayChatModel implements INodeType {
 						type: 'options',
 						typeOptions: {
 							loadOptionsMethod: 'getProviders',
-							loadOptionsDependsOn: ['model'],
+							loadOptionsDependsOn: ['model.value', 'model'],
 						},
 						default: '',
 						description:
@@ -359,6 +359,7 @@ export class VercelAiGatewayChatModel implements INodeType {
 							{ name: 'Low', value: 'low' },
 							{ name: 'Medium', value: 'medium' },
 							{ name: 'High', value: 'high' },
+							{ name: 'Extra High (xhigh)', value: 'xhigh' },
 							{ name: 'Max', value: 'max' },
 						],
 					},
@@ -466,7 +467,7 @@ export class VercelAiGatewayChatModel implements INodeType {
 		const compiled = buildVercelGatewayPayload(options, cacheConfig, credentials.defaultSessionId);
 
 		const modelKwargs: Record<string, unknown> = {};
-		if (options.responseFormat) {
+		if (options.responseFormat && options.responseFormat !== 'text') {
 			modelKwargs.response_format = { type: options.responseFormat };
 		}
 

@@ -55,7 +55,7 @@ export class VercelAiGatewayCommunityApi implements ICredentialType {
 	// /v1/credits requires valid authentication and consumes zero inference tokens.
 	test: ICredentialTestRequest = {
 		request: {
-			baseURL: '={{$credentials.baseUrl || "https://ai-gateway.vercel.sh/v1"}}',
+			baseURL: '={{($credentials.baseUrl || "https://ai-gateway.vercel.sh/v1").replace(/\\/+$/, "")}}',
 			url: '/credits',
 			method: 'GET',
 		},

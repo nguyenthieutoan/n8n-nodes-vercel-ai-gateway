@@ -29,7 +29,7 @@ Supercharges AI Agents and LLM Chains with full Gateway control:
 
 ### 2. `Vercel AI Gateway` (Standard Action Node)
 * **Chat / Generate Text:** Direct completions with full prompt caching, fallback models, ZDR, reasoning, and provider routing.
-* **Analyze Content (Multimodal & Documents):** Native support for PDFs, documents (TXT, CSV, DOCX, XLSX), images, audio, and video via binary inputs, smart URL extraction (preserving presigned URLs), or server-side Download & Base64 delivery—using Vercel's exact `{ type: 'file', file: { data, media_type, filename } }` contract.
+* **Analyze Content (Multimodal & Documents):** Native support for PDFs, documents (TXT, CSV, DOCX, XLSX), images, audio, and video via binary inputs, smart URL extraction (preserving presigned URLs), or server-side Download & Base64 delivery—using Vercel's exact Chat Completions `{ type: 'file', file: { filename, file_data } }` and `image_url` contracts.
 * **Credits & Generation Inspection:** Built-in **`Get Credits Balance`** (`GET /v1/credits`) and **`Get Generation Details`** (`GET /v1/generation`) operations.
 
 ### 3. `Vercel AI Gateway Embeddings` (Advanced AI / LangChain)

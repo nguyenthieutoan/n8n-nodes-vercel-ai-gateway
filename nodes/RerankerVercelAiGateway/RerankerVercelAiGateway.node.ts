@@ -32,6 +32,7 @@ export interface RerankCompressorConfig {
 	topN?: number;
 	maxTokensPerDoc?: number;
 	providerOptions?: Record<string, unknown>;
+	headers?: Record<string, string>;
 }
 
 export function createVercelRerankerCompressor(config: RerankCompressorConfig) {
@@ -41,6 +42,9 @@ export function createVercelRerankerCompressor(config: RerankCompressorConfig) {
 	class VercelRerankerCompressor extends BaseDocumentCompressor {
 		async compressDocuments(documents: DocumentType[], query: string): Promise<DocumentType[]> {
 			if (!documents || documents.length === 0) return [];
+			if (!query || !query.trim()) {
+				return config.topN && config.topN > 0 ? documents.slice(0, config.topN) : documents;
+			}
 
 			const body: Record<string, unknown> = {
 				model: config.model,
@@ -63,6 +67,7 @@ export function createVercelRerankerCompressor(config: RerankCompressorConfig) {
 				headers: {
 					Authorization: `Bearer ${config.apiKey}`,
 					'Content-Type': 'application/json',
+					...(config.headers || {}),
 				},
 				body: JSON.stringify(body),
 			});
@@ -187,6 +192,14 @@ export class RerankerVercelAiGateway implements INodeType {
 						description: 'Truncate long documents to this token limit before scoring (0 uses model default)',
 					},
 					{
+						displayName: 'Fallback Models',
+						name: 'fallbackModels',
+						type: 'string',
+						default: '',
+						placeholder: 'cohere/rerank-v4-fast, voyage/rerank-3-lite',
+						description: 'Comma- or newline-separated backup rerank models tried automatically if the primary model fails',
+					},
+					{
 						displayName: 'Zero Data Retention (ZDR)',
 						name: 'zeroDataRetention',
 						type: 'boolean',
@@ -248,6 +261,7 @@ export class RerankerVercelAiGateway implements INodeType {
 			topN: options.topN,
 			maxTokensPerDoc: options.maxTokensPerDoc,
 			providerOptions,
+			headers: compiled.headers,
 		});
 
 		const aiUtilities = getAiUtilities();

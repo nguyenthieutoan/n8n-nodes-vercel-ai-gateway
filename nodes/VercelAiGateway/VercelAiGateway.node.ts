@@ -16,7 +16,10 @@ import {
 	extractModelId,
 	loadVercelModelEndpoints,
 	normalizeBaseUrl,
+	normalizeMessagesForVercelGateway,
+	resolveAudioMime,
 	resolveFileMime,
+	resolveVideoMime,
 	searchVercelModels,
 	type CacheControlConfig,
 	type CachingStrategy,
@@ -105,6 +108,9 @@ export class VercelAiGateway implements INodeType {
 				default: { mode: 'list', value: 'anthropic/claude-sonnet-4.6' },
 				required: true,
 				description: 'Choose from the live Vercel AI Gateway catalog or enter a provider/model ID (or vmc/<slug>)',
+				typeOptions: {
+					loadOptionsDependsOn: ['operation'],
+				},
 				displayOptions: {
 					show: {
 						operation: ['message', 'analyze'],
@@ -195,7 +201,7 @@ export class VercelAiGateway implements INodeType {
 					{
 						name: 'File / Document (PDF, TXT, DOCX, XLSX, etc.)',
 						value: 'file',
-						description: 'Package as Vercel file content part (data + media_type + filename)',
+						description: 'Package as Vercel file content part (file.filename + file.file_data data URL)',
 					},
 					{
 						name: 'Image (JPEG, PNG, WEBP, etc.)',
@@ -203,14 +209,14 @@ export class VercelAiGateway implements INodeType {
 						description: 'Package as image_url content part',
 					},
 					{
-						name: 'Audio (MP3, WAV, etc.)',
+						name: 'Audio (MP3, WAV, OGG, M4A, etc.)',
 						value: 'audio',
-						description: 'Package as input_audio content part',
+						description: 'Package as Vercel file content part with audio MIME data URL (Vercel Chat Completions rejects input_audio)',
 					},
 					{
-						name: 'Video (MP4, WEBM, etc.)',
+						name: 'Video (MP4, WEBM, MOV, etc.)',
 						value: 'video',
-						description: 'Package as video_url content part',
+						description: 'Package as Vercel file content part with video MIME data URL',
 					},
 				],
 				default: 'auto',
@@ -376,6 +382,7 @@ export class VercelAiGateway implements INodeType {
 							{ name: 'Low', value: 'low' },
 							{ name: 'Medium', value: 'medium' },
 							{ name: 'High', value: 'high' },
+							{ name: 'Extra High (xhigh)', value: 'xhigh' },
 							{ name: 'Max', value: 'max' },
 						],
 						default: 'default',
@@ -435,7 +442,7 @@ export class VercelAiGateway implements INodeType {
 						type: 'options',
 						typeOptions: {
 							loadOptionsMethod: 'getProviders',
-							loadOptionsDependsOn: ['model'],
+							loadOptionsDependsOn: ['model.value', 'model'],
 						},
 						default: '',
 						description: 'Target a specific inference provider serving this model (with live pricing, ZDR, and cache indicators)',
@@ -592,8 +599,17 @@ export class VercelAiGateway implements INodeType {
 			async searchModels(this: ILoadOptionsFunctions, filter?: string): Promise<INodeListSearchResult> {
 				let operation = 'message';
 				try {
-					operation = (this.getNodeParameter('operation', undefined) as string) || 'message';
-				} catch {}
+					const curr = this.getCurrentNodeParameter('operation') as string | undefined;
+					if (curr) {
+						operation = curr;
+					} else {
+						operation = (this.getNodeParameter('operation', 0) as string) || 'message';
+					}
+				} catch {
+					try {
+						operation = (this.getNodeParameter('operation', 0) as string) || 'message';
+					} catch {}
+				}
 
 				return searchVercelModels(this, {
 					modelType: 'language',
@@ -636,6 +652,11 @@ export class VercelAiGateway implements INodeType {
 
 				if (operation === 'getGeneration') {
 					const generationId = (this.getNodeParameter('generationId', i) as string).trim();
+					if (!generationId) {
+						throw new NodeOperationError(this.getNode(), "Parameter 'generationId' is required", {
+							itemIndex: i,
+						});
+					}
 					const response = await this.helpers.request({
 						method: 'GET',
 						url: `${baseUrl}/generation?id=${encodeURIComponent(generationId)}`,
@@ -662,7 +683,7 @@ export class VercelAiGateway implements INodeType {
 
 				if (operation === 'message') {
 					const prompt = this.getNodeParameter('prompt', i) as string;
-					messages.push({ role: 'user', content: prompt });
+					messages.push({ role: 'user', content: typeof prompt === 'string' ? prompt : '' });
 				} else if (operation === 'analyze') {
 					const prompt = this.getNodeParameter('prompt', i) as string;
 					const mediaSource = this.getNodeParameter('mediaSource', i, 'binary') as string;
@@ -672,7 +693,7 @@ export class VercelAiGateway implements INodeType {
 						| 'image'
 						| 'audio'
 						| 'video';
-					const content: any[] = [{ type: 'text', text: prompt }];
+					const content: any[] = [{ type: 'text', text: typeof prompt === 'string' ? prompt : '' }];
 
 					if (mediaSource === 'binary' || mediaSource === 'both') {
 						const allBinaries = this.getNodeParameter('allBinaries', i, false) as boolean;
@@ -710,27 +731,47 @@ export class VercelAiGateway implements INodeType {
 						const urlDelivery = this.getNodeParameter('urlDelivery', i, 'direct') as string;
 
 						for (const url of urls) {
+							const downloadUrlWithMeta = async (targetUrl: string) => {
+								const rawResponse: any = await this.helpers.request({
+									method: 'GET',
+									url: targetUrl,
+									encoding: null,
+									json: false,
+									resolveWithFullResponse: true,
+								});
+								const isFull =
+									rawResponse &&
+									typeof rawResponse === 'object' &&
+									!Buffer.isBuffer(rawResponse) &&
+									'body' in rawResponse;
+								const bodyData = isFull ? rawResponse.body : rawResponse;
+								const respHeaders = isFull && rawResponse.headers ? rawResponse.headers : {};
+								const headerMime = String(respHeaders['content-type'] || respHeaders['Content-Type'] || '')
+									.split(';')[0]
+									.trim()
+									.toLowerCase();
+								const buffer = Buffer.isBuffer(bodyData)
+									? bodyData
+									: Buffer.from(bodyData as string, 'binary');
+								const urlPath = targetUrl.split('?')[0];
+								const urlFilename = urlPath.split('/').pop() || '';
+								const urlExt = urlFilename.includes('.') ? urlFilename.split('.').pop()?.toLowerCase() || '' : '';
+								return { buffer, headerMime, urlFilename, urlExt };
+							};
+
 							if (urlDelivery === 'download') {
 								try {
-									const rawResponse = await this.helpers.request({
-										method: 'GET',
-										url,
-										encoding: null,
-										json: false,
-									});
-									const buffer = Buffer.isBuffer(rawResponse)
-										? rawResponse
-										: Buffer.from(rawResponse as string, 'binary');
-									const urlPath = url.split('?')[0];
-									const urlFilename = urlPath.split('/').pop() || 'downloaded-file';
-									const urlExt = urlFilename.includes('.') ? urlFilename.split('.').pop()?.toLowerCase() : '';
-									const respMime = resolveFileMime('', urlExt || '');
+									const { buffer, headerMime, urlFilename, urlExt } = await downloadUrlWithMeta(url);
+									const respMime =
+										headerMime && headerMime !== 'application/octet-stream'
+											? headerMime
+											: resolveFileMime('', urlExt);
 
 									content.push(
 										buildVercelMediaContent(
-											{ mimeType: respMime, fileExtension: urlExt, fileName: urlFilename },
+											{ mimeType: respMime, fileExtension: urlExt, fileName: urlFilename || undefined },
 											buffer,
-											urlFilename,
+											urlFilename || undefined,
 											contentType,
 										),
 									);
@@ -745,9 +786,9 @@ export class VercelAiGateway implements INodeType {
 								let targetType = contentType;
 								if (targetType === 'auto') {
 									const lowerUrl = url.split('?')[0].toLowerCase();
-									if (/\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(lowerUrl)) {
+									if (/\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|amr)$/i.test(lowerUrl)) {
 										targetType = 'audio';
-									} else if (/\.(mp4|webm|mov|avi|mkv)$/i.test(lowerUrl)) {
+									} else if (/\.(mp4|m4v|webm|mov|avi|mkv|3gp)$/i.test(lowerUrl)) {
 										targetType = 'video';
 									} else if (/\.(pdf|txt|csv|doc|docx|xls|xlsx|ppt|pptx|md|json|xml)$/i.test(lowerUrl)) {
 										targetType = 'file';
@@ -758,17 +799,16 @@ export class VercelAiGateway implements INodeType {
 
 								if (targetType === 'audio') {
 									try {
-										const rawAudio = await this.helpers.request({
-											method: 'GET',
-											url,
-											encoding: null,
-											json: false,
-										});
-										const audioBuffer = Buffer.isBuffer(rawAudio)
-											? rawAudio
-											: Buffer.from(rawAudio as string, 'binary');
-										const ext = url.split('?')[0].split('.').pop()?.toLowerCase() || 'mp3';
-										content.push(buildVercelMediaContent({ fileExtension: ext }, audioBuffer, undefined, 'audio'));
+										const { buffer, headerMime, urlFilename, urlExt } = await downloadUrlWithMeta(url);
+										const audioMime = resolveAudioMime(headerMime, urlExt);
+										content.push(
+											buildVercelMediaContent(
+												{ mimeType: audioMime, fileExtension: urlExt, fileName: urlFilename || undefined },
+												buffer,
+												urlFilename || undefined,
+												'audio',
+											),
+										);
 									} catch (err: any) {
 										throw new NodeOperationError(
 											this.getNode(),
@@ -777,26 +817,33 @@ export class VercelAiGateway implements INodeType {
 										);
 									}
 								} else if (targetType === 'video') {
-									content.push({ type: 'video_url', video_url: { url } });
-								} else if (targetType === 'file') {
 									try {
-										const rawFile = await this.helpers.request({
-											method: 'GET',
-											url,
-											encoding: null,
-											json: false,
-										});
-										const fileBuffer = Buffer.isBuffer(rawFile)
-											? rawFile
-											: Buffer.from(rawFile as string, 'binary');
-										const urlPath = url.split('?')[0];
-										const urlFilename = urlPath.split('/').pop() || 'document';
-										const urlExt = urlFilename.includes('.') ? urlFilename.split('.').pop()?.toLowerCase() : '';
+										const { buffer, headerMime, urlFilename, urlExt } = await downloadUrlWithMeta(url);
+										const videoMime = resolveVideoMime(headerMime, urlExt);
 										content.push(
 											buildVercelMediaContent(
-												{ mimeType: resolveFileMime('', urlExt || ''), fileExtension: urlExt, fileName: urlFilename },
-												fileBuffer,
-												urlFilename,
+												{ mimeType: videoMime, fileExtension: urlExt, fileName: urlFilename || undefined },
+												buffer,
+												urlFilename || undefined,
+												'video',
+											),
+										);
+									} catch (err: any) {
+										throw new NodeOperationError(
+											this.getNode(),
+											`Failed to download video from URL "${url}": ${err.message}`,
+											{ itemIndex: i },
+										);
+									}
+								} else if (targetType === 'file') {
+									try {
+										const { buffer, headerMime, urlFilename, urlExt } = await downloadUrlWithMeta(url);
+										const fileMime = resolveFileMime(headerMime, urlExt);
+										content.push(
+											buildVercelMediaContent(
+												{ mimeType: fileMime, fileExtension: urlExt, fileName: urlFilename || undefined },
+												buffer,
+												urlFilename || undefined,
 												'file',
 											),
 										);
@@ -817,6 +864,7 @@ export class VercelAiGateway implements INodeType {
 					messages.push({ role: 'user', content });
 				}
 
+				normalizeMessagesForVercelGateway(messages);
 				applyCacheControlToMessages(messages, cacheConfig);
 
 				const body: Record<string, any> = {

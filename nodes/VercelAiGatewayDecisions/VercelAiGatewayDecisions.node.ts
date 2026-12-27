@@ -32,6 +32,7 @@ export function simplifyVercelDecisionResponse(
 	const decision: Record<string, unknown> = {};
 	const verdict: Record<string, unknown> = {};
 	let minConfidence = 1.0;
+	let hasRefusal = false;
 
 	for (const ans of answers) {
 		const name = ans.name;
@@ -55,6 +56,11 @@ export function simplifyVercelDecisionResponse(
 			if (typeof ans.confidence === 'number' && ans.confidence < minConfidence) {
 				minConfidence = ans.confidence;
 			}
+		} else if (ans.type === 'refusal') {
+			decision[name] = null;
+			verdict[name] = null;
+			minConfidence = 0;
+			hasRefusal = true;
 		}
 	}
 
@@ -62,6 +68,7 @@ export function simplifyVercelDecisionResponse(
 		verdict,
 		decision,
 		confidence: answers.length > 0 ? Number(minConfidence.toFixed(4)) : null,
+		...(hasRefusal ? { hasRefusal: true } : {}),
 		model: response?.model,
 		answers,
 		usage: response?.usage,
@@ -69,7 +76,7 @@ export function simplifyVercelDecisionResponse(
 	};
 
 	if (flagAmbiguity) {
-		simplified.isAmbiguous = minConfidence < ambiguityThreshold;
+		simplified.isAmbiguous = hasRefusal || minConfidence < ambiguityThreshold;
 	}
 
 	return simplified;
@@ -473,12 +480,27 @@ export class VercelAiGatewayDecisions implements INodeType {
 				} else if (stateMode === 'json') {
 					const rawJson = this.getNodeParameter('stateJson', i);
 					const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
-					inputPayload = [
-						{
-							role: 'user',
-							content: [{ type: 'input_json', data: parsed }],
-						},
-					];
+					if (typeof parsed === 'string') {
+						inputPayload = parsed;
+					} else if (
+						parsed &&
+						typeof parsed === 'object' &&
+						(!Array.isArray(parsed) || (parsed.length > 0 && parsed.every((el) => el && typeof el === 'object' && !Array.isArray(el))))
+					) {
+						inputPayload = [
+							{
+								role: 'user',
+								content: [{ type: 'input_json', data: parsed }],
+							},
+						];
+					} else {
+						inputPayload = [
+							{
+								role: 'user',
+								content: [{ type: 'input_json', data: { value: parsed } }],
+							},
+						];
+					}
 				} else {
 					inputPayload = this.getNodeParameter('stateString', i, '') as string;
 				}
@@ -494,17 +516,33 @@ export class VercelAiGatewayDecisions implements INodeType {
 					questions = built.map((q) => {
 						const qObj: Record<string, any> = {
 							type: q.type || 'predicate',
-							name: q.name,
 							instructions: q.instructions,
 						};
+						if (q.name && String(q.name).trim()) {
+							qObj.name = String(q.name).trim();
+						}
 						if (qObj.type === 'choice') {
-							const opts = q.choiceOptions?.option || [];
+							const opts = (q.choiceOptions?.option || []).filter((o: any) => o.value !== '');
+							if (opts.length < 1 || opts.length > 255) {
+								throw new NodeOperationError(
+									this.getNode(),
+									`Choice question '${qObj.name || 'unnamed'}' must have between 1 and 255 options`,
+									{ itemIndex: i },
+								);
+							}
 							qObj.choices = opts.map((o: any) => ({
 								value: o.value,
 								...(o.description ? { description: o.description } : {}),
 							}));
 						} else if (qObj.type === 'score') {
-							const levels = q.scoreLevels?.level || [];
+							const levels = (q.scoreLevels?.level || []).filter((l: any) => l.label !== '');
+							if (levels.length < 2 || levels.length > 10) {
+								throw new NodeOperationError(
+									this.getNode(),
+									`Score question '${qObj.name || 'unnamed'}' must have between 2 and 10 ordered levels`,
+									{ itemIndex: i },
+								);
+							}
 							qObj.levels = levels.map((l: any) => ({
 								label: l.label,
 								...(l.description ? { description: l.description } : {}),

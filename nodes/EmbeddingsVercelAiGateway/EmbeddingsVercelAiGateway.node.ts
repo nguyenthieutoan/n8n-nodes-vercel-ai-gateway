@@ -138,7 +138,7 @@ export class EmbeddingsVercelAiGateway implements INodeType {
 						type: 'options',
 						typeOptions: {
 							loadOptionsMethod: 'getProviders',
-							loadOptionsDependsOn: ['model'],
+							loadOptionsDependsOn: ['model.value', 'model'],
 						},
 						default: '',
 						description: 'Target a specific inference provider for this embedding model',
@@ -153,6 +153,14 @@ export class EmbeddingsVercelAiGateway implements INodeType {
 							{ name: 'Lock Strictly (Hard Only - No Failover)', value: 'strict_only' },
 						],
 						description: 'Whether the selected provider is preferred or strictly locked',
+					},
+					{
+						displayName: 'Fallback Models',
+						name: 'fallbackModels',
+						type: 'string',
+						default: '',
+						placeholder: 'openai/text-embedding-3-large, cohere/embed-v4.0',
+						description: 'Comma- or newline-separated backup embedding models tried automatically if the primary model fails',
 					},
 					{
 						displayName: 'Zero Data Retention (ZDR)',

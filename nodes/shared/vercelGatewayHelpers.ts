@@ -90,20 +90,25 @@ export function parseCsvList(input: unknown): string[] {
 	}
 	if (typeof input === 'string') {
 		return input
-			.split(',')
+			.split(/[,\r\n]+/)
 			.map((s) => s.trim())
 			.filter(Boolean);
 	}
 	return [];
 }
 
-function tryParseJsonObject(raw: string | undefined): Record<string, unknown> | undefined {
+function tryParseJsonObject(raw: string | undefined, fieldLabel: string): Record<string, unknown> | undefined {
 	if (!raw || !raw.trim()) return undefined;
-	const parsed = JSON.parse(raw.trim());
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw.trim());
+	} catch (err: any) {
+		throw new Error(`Invalid JSON in '${fieldLabel}': ${err?.message || 'parse error'}`);
+	}
 	if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 		return parsed as Record<string, unknown>;
 	}
-	return undefined;
+	throw new Error(`'${fieldLabel}' must be a JSON object`);
 }
 
 export function buildVercelGatewayPayload(
@@ -120,13 +125,13 @@ export function buildVercelGatewayPayload(
 
 	if (options.providerEndpoint && options.providerEndpoint.trim()) {
 		const ep = options.providerEndpoint.trim();
-		if (options.providerPinningMode === 'prefer_order') {
-			if (!orderList.includes(ep)) {
-				orderList.unshift(ep);
-			}
-		} else {
+		if (options.providerPinningMode === 'strict_only') {
 			if (!onlyList.includes(ep)) {
 				onlyList.push(ep);
+			}
+		} else {
+			if (!orderList.includes(ep)) {
+				orderList.unshift(ep);
 			}
 		}
 	}
@@ -191,14 +196,14 @@ export function buildVercelGatewayPayload(
 	}
 
 	if (options.providerTimeoutsJson && options.providerTimeoutsJson.trim()) {
-		const parsed = tryParseJsonObject(options.providerTimeoutsJson);
+		const parsed = tryParseJsonObject(options.providerTimeoutsJson, 'providerTimeoutsJson');
 		if (parsed) {
 			gateway.providerTimeouts = 'byok' in parsed ? parsed : { byok: parsed };
 		}
 	}
 
 	if (options.byokJson && options.byokJson.trim()) {
-		const parsed = tryParseJsonObject(options.byokJson);
+		const parsed = tryParseJsonObject(options.byokJson, 'byokJson');
 		if (parsed) {
 			gateway.byok = parsed;
 		}
@@ -206,7 +211,6 @@ export function buildVercelGatewayPayload(
 
 	if (cacheConfig && (cacheConfig.strategy === 'auto' || cacheConfig.strategy === 'auto_and_manual')) {
 		gateway.caching = 'auto';
-		topLevel.caching = 'auto';
 	}
 
 	return { gateway, topLevel, headers };
@@ -270,8 +274,11 @@ export function injectGatewayOptionsIntoBody(
 	compiled: CompiledGatewayPayload,
 	cacheConfig?: CacheControlConfig,
 ): ChatRequestBody {
-	if (cacheConfig && Array.isArray(body.messages)) {
-		applyCacheControlToMessages(body.messages, cacheConfig);
+	if (Array.isArray(body.messages)) {
+		normalizeMessagesForVercelGateway(body.messages);
+		if (cacheConfig) {
+			applyCacheControlToMessages(body.messages, cacheConfig);
+		}
 	}
 
 	for (const [k, v] of Object.entries(compiled.topLevel)) {
@@ -437,11 +444,89 @@ export function extractMediaUrls(input: unknown): string[] {
 		.filter((u: string) => u.length > 0);
 }
 
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+	mp3: 'audio/mpeg',
+	mpeg: 'audio/mpeg',
+	mpga: 'audio/mpeg',
+	wav: 'audio/wav',
+	ogg: 'audio/ogg',
+	oga: 'audio/ogg',
+	opus: 'audio/ogg',
+	m4a: 'audio/mp4',
+	mp4a: 'audio/mp4',
+	aac: 'audio/aac',
+	flac: 'audio/flac',
+	weba: 'audio/webm',
+	webm: 'audio/webm',
+	amr: 'audio/amr',
+	pcm: 'audio/pcm',
+};
+
+const VIDEO_MIME_BY_EXT: Record<string, string> = {
+	mp4: 'video/mp4',
+	m4v: 'video/mp4',
+	webm: 'video/webm',
+	mov: 'video/quicktime',
+	avi: 'video/x-msvideo',
+	mkv: 'video/x-matroska',
+	flv: 'video/x-flv',
+	wmv: 'video/x-ms-wmv',
+	mpeg: 'video/mpeg',
+	mpg: 'video/mpeg',
+	'3gp': 'video/3gpp',
+};
+
+const EXT_BY_MIME: Record<string, string> = {
+	'audio/mpeg': 'mp3',
+	'audio/mp3': 'mp3',
+	'audio/wav': 'wav',
+	'audio/x-wav': 'wav',
+	'audio/ogg': 'ogg',
+	'audio/opus': 'ogg',
+	'audio/mp4': 'm4a',
+	'audio/x-m4a': 'm4a',
+	'audio/m4a': 'm4a',
+	'audio/aac': 'aac',
+	'audio/flac': 'flac',
+	'audio/webm': 'webm',
+	'audio/amr': 'amr',
+	'audio/pcm': 'pcm',
+	'video/mp4': 'mp4',
+	'video/webm': 'webm',
+	'video/quicktime': 'mov',
+	'video/x-msvideo': 'avi',
+	'video/x-matroska': 'mkv',
+	'video/x-flv': 'flv',
+	'video/x-ms-wmv': 'wmv',
+	'video/mpeg': 'mpeg',
+	'video/3gpp': '3gp',
+	'application/pdf': 'pdf',
+	'text/plain': 'txt',
+	'text/csv': 'csv',
+	'text/markdown': 'md',
+	'text/html': 'html',
+	'application/json': 'json',
+	'application/xml': 'xml',
+	'text/yaml': 'yaml',
+	'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+	'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+	'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+	'application/msword': 'doc',
+	'application/vnd.ms-excel': 'xls',
+	'application/vnd.ms-powerpoint': 'ppt',
+};
+
+function cleanMimeType(mimeType?: string): string {
+	return (mimeType || '').split(';')[0].trim().toLowerCase();
+}
+
 export function resolveFileMime(mimeType: string, ext: string): string {
-	if (mimeType && mimeType !== 'application/octet-stream') {
-		return mimeType;
+	const cleanMime = cleanMimeType(mimeType);
+	const cleanExt = (ext || '').replace(/^\./, '').trim().toLowerCase();
+	if (cleanMime && cleanMime !== 'application/octet-stream') {
+		return cleanMime;
 	}
-	switch (ext) {
+	switch (cleanExt) {
 		case 'pdf':
 			return 'application/pdf';
 		case 'txt':
@@ -452,6 +537,9 @@ export function resolveFileMime(mimeType: string, ext: string): string {
 		case 'md':
 		case 'markdown':
 			return 'text/markdown';
+		case 'html':
+		case 'htm':
+			return 'text/html';
 		case 'json':
 			return 'application/json';
 		case 'xml':
@@ -472,8 +560,40 @@ export function resolveFileMime(mimeType: string, ext: string): string {
 		case 'ppt':
 			return 'application/vnd.ms-powerpoint';
 		default:
-			return mimeType || 'application/octet-stream';
+			if (cleanExt && AUDIO_MIME_BY_EXT[cleanExt]) return AUDIO_MIME_BY_EXT[cleanExt];
+			if (cleanExt && VIDEO_MIME_BY_EXT[cleanExt]) return VIDEO_MIME_BY_EXT[cleanExt];
+			return cleanMime || 'application/octet-stream';
 	}
+}
+
+export function resolveAudioMime(mimeType: string, ext: string): string {
+	const cleanMime = cleanMimeType(mimeType);
+	const cleanExt = (ext || '').replace(/^\./, '').trim().toLowerCase();
+
+	if (cleanMime === 'audio/mp3' || cleanMime === 'audio/x-mpeg') return 'audio/mpeg';
+	if (cleanMime === 'audio/x-m4a' || cleanMime === 'audio/m4a') return 'audio/mp4';
+	if (cleanMime === 'audio/x-wav') return 'audio/wav';
+	if (cleanMime === 'audio/x-aac') return 'audio/aac';
+	if (cleanMime === 'audio/x-flac') return 'audio/flac';
+	if (cleanMime.startsWith('audio/')) return cleanMime;
+
+	if (cleanExt && AUDIO_MIME_BY_EXT[cleanExt]) {
+		return AUDIO_MIME_BY_EXT[cleanExt];
+	}
+	return 'audio/mpeg';
+}
+
+export function resolveVideoMime(mimeType: string, ext: string): string {
+	const cleanMime = cleanMimeType(mimeType);
+	const cleanExt = (ext || '').replace(/^\./, '').trim().toLowerCase();
+
+	if (cleanMime === 'video/mov') return 'video/quicktime';
+	if (cleanMime.startsWith('video/')) return cleanMime;
+
+	if (cleanExt && VIDEO_MIME_BY_EXT[cleanExt]) {
+		return VIDEO_MIME_BY_EXT[cleanExt];
+	}
+	return 'video/mp4';
 }
 
 export function resolveAudioFormat(mimeType: string, ext: string): string {
@@ -491,10 +611,67 @@ export function resolveAudioFormat(mimeType: string, ext: string): string {
 	return 'mp3';
 }
 
+function ensureFilenameWithExtension(
+	rawName: string | undefined,
+	fallbackStem: string,
+	mimeType: string,
+	ext?: string,
+): string {
+	const trimmed = (rawName || '').trim();
+	if (trimmed && /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+		return trimmed;
+	}
+	const cleanMime = cleanMimeType(mimeType);
+	const cleanExt = (ext || '').replace(/^\./, '').trim().toLowerCase();
+	const inferredExt =
+		cleanExt ||
+		EXT_BY_MIME[cleanMime] ||
+		(cleanMime.includes('/') ? cleanMime.split('/')[1].replace(/^x-/, '').split('+')[0] : '');
+	const stem = trimmed || fallbackStem;
+	return inferredExt && inferredExt !== 'octet-stream' ? `${stem}.${inferredExt}` : stem;
+}
+
+function normalizeDataUrl(dataOrUrl: string, fallbackMime: string, mediaKind?: 'audio' | 'video' | 'file'): {
+	mimeType: string;
+	dataUrl: string;
+} {
+	const trimmed = dataOrUrl.trim();
+	if (/^https?:\/\//i.test(trimmed)) {
+		const normalizedMime =
+			mediaKind === 'audio' || fallbackMime.startsWith('audio/')
+				? resolveAudioMime(fallbackMime, '')
+				: mediaKind === 'video' || fallbackMime.startsWith('video/')
+					? resolveVideoMime(fallbackMime, '')
+					: resolveFileMime(fallbackMime, '');
+		return { mimeType: normalizedMime, dataUrl: trimmed };
+	}
+	const dataUrlMatch = trimmed.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/i);
+	if (dataUrlMatch) {
+		const rawMime = cleanMimeType(dataUrlMatch[1]);
+		const base64 = dataUrlMatch[2];
+		const normalizedMime =
+			mediaKind === 'audio' || rawMime.startsWith('audio/')
+				? resolveAudioMime(rawMime, '')
+				: mediaKind === 'video' || rawMime.startsWith('video/')
+					? resolveVideoMime(rawMime, '')
+					: resolveFileMime(rawMime, '');
+		return { mimeType: normalizedMime, dataUrl: `data:${normalizedMime};base64,${base64}` };
+	}
+
+	const normalizedMime =
+		mediaKind === 'audio' || fallbackMime.startsWith('audio/')
+			? resolveAudioMime(fallbackMime, '')
+			: mediaKind === 'video' || fallbackMime.startsWith('video/')
+				? resolveVideoMime(fallbackMime, '')
+				: resolveFileMime(fallbackMime, '');
+	return { mimeType: normalizedMime, dataUrl: `data:${normalizedMime};base64,${trimmed}` };
+}
+
 /**
- * Formats binary data into the exact Vercel AI Gateway Chat Completions multimodal schema.
- * Note: For PDF / documents, Vercel Chat Completions expects
- * `{ type: 'file', file: { data: base64, media_type: mime, filename } }`.
+ * Formats binary data into the exact Vercel AI Gateway `/v1/chat/completions` multimodal schema.
+ * - Images use `{ type: 'image_url', image_url: { url: 'data:<mime>;base64,...' } }`.
+ * - PDFs, documents, audio, and video ALL use `{ type: 'file', file: { filename, file_data: 'data:<mime>;base64,...' } }`
+ *   because Vercel AI Gateway `/v1/chat/completions` rejects `input_audio`, `video_url`, and `{ data, media_type }`.
  */
 export function buildVercelMediaContent(
 	binaryData: { mimeType?: string; fileExtension?: string; fileName?: string } | undefined,
@@ -502,24 +679,24 @@ export function buildVercelMediaContent(
 	fileName?: string,
 	contentType: 'auto' | 'file' | 'image' | 'audio' | 'video' = 'auto',
 ): Record<string, unknown> {
-	const mimeType = (binaryData?.mimeType || '').toLowerCase();
+	const mimeType = cleanMimeType(binaryData?.mimeType);
+	const rawName = (fileName || binaryData?.fileName || '').trim();
 	const ext =
-		(binaryData?.fileExtension || '').toLowerCase() ||
-		(fileName ? fileName.split('.').pop()?.toLowerCase() : '') ||
+		(binaryData?.fileExtension || '').replace(/^\./, '').trim().toLowerCase() ||
+		(rawName.includes('.') ? rawName.split('.').pop()?.toLowerCase() : '') ||
 		'';
 	const base64Data = binaryDataBuffer.toString('base64');
-	const filename = fileName || binaryData?.fileName || 'document';
 
 	let targetType = contentType;
 	if (targetType === 'auto') {
 		if (
 			mimeType.startsWith('audio/') ||
-			['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'weba', 'opus', 'pcm'].includes(ext)
+			['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'weba', 'opus', 'pcm', 'amr'].includes(ext)
 		) {
 			targetType = 'audio';
 		} else if (
 			mimeType.startsWith('video/') ||
-			['mp4', 'webm', 'mov', 'avi', 'mkv', 'flv', 'wmv'].includes(ext)
+			['mp4', 'm4v', 'webm', 'mov', 'avi', 'mkv', 'flv', 'wmv', '3gp'].includes(ext)
 		) {
 			targetType = 'video';
 		} else if (
@@ -530,26 +707,6 @@ export function buildVercelMediaContent(
 		} else {
 			targetType = 'file';
 		}
-	}
-
-	if (targetType === 'audio') {
-		return {
-			type: 'input_audio',
-			input_audio: {
-				data: base64Data,
-				format: resolveAudioFormat(mimeType, ext),
-			},
-		};
-	}
-
-	if (targetType === 'video') {
-		const videoMime = mimeType.startsWith('video/') ? mimeType : ext ? `video/${ext}` : 'video/mp4';
-		return {
-			type: 'video_url',
-			video_url: {
-				url: `data:${videoMime};base64,${base64Data}`,
-			},
-		};
 	}
 
 	if (targetType === 'image') {
@@ -566,15 +723,275 @@ export function buildVercelMediaContent(
 		};
 	}
 
+	if (targetType === 'audio') {
+		const audioMime = resolveAudioMime(mimeType, ext);
+		const resolvedFilename = ensureFilenameWithExtension(rawName, 'audio', audioMime, ext);
+		return {
+			type: 'file',
+			file: {
+				filename: resolvedFilename,
+				file_data: `data:${audioMime};base64,${base64Data}`,
+			},
+		};
+	}
+
+	if (targetType === 'video') {
+		const videoMime = resolveVideoMime(mimeType, ext);
+		const resolvedFilename = ensureFilenameWithExtension(rawName, 'video', videoMime, ext);
+		return {
+			type: 'file',
+			file: {
+				filename: resolvedFilename,
+				file_data: `data:${videoMime};base64,${base64Data}`,
+			},
+		};
+	}
+
 	const fileMime = resolveFileMime(mimeType, ext);
+	const resolvedFilename = ensureFilenameWithExtension(rawName, 'document', fileMime, ext);
 	return {
 		type: 'file',
 		file: {
-			data: base64Data,
-			media_type: fileMime,
-			filename,
+			filename: resolvedFilename,
+			file_data: `data:${fileMime};base64,${base64Data}`,
 		},
 	};
+}
+
+/**
+ * Normalizes a single OpenAI/LangChain content part to match the strict Vercel AI Gateway
+ * `/v1/chat/completions` schema (`text`, `image_url`, or `file` with `file.filename` + `file.file_data`).
+ * Prevents 400 `Invalid input (param: "messages.*.content")` errors when callers (including
+ * LangChain / n8n Basic LLM Chain / AI Agent) emit `input_audio`, `video_url`, non-image
+ * `image_url` data URLs, legacy `file.{data,media_type}`, or LangChain `audio`/`video`/`media` parts.
+ */
+export function normalizeContentPartForVercelGateway(part: ContentBlock): ContentBlock {
+	if (!part || typeof part !== 'object') return part;
+
+	const preserved: Record<string, unknown> = {};
+	if (part.cache_control !== undefined) preserved.cache_control = part.cache_control;
+	if (part.prompt_cache_breakpoint !== undefined) {
+		preserved.prompt_cache_breakpoint = part.prompt_cache_breakpoint;
+	}
+
+	if (part.type === 'text') {
+		if (typeof part.text !== 'string') {
+			return {
+				...part,
+				text: part.text == null ? '' : String(part.text),
+			};
+		}
+		return part;
+	}
+
+	if (part.type === 'input_audio') {
+		const audioObj = part.input_audio as { data?: string; format?: string } | undefined;
+		if (audioObj && typeof audioObj.data === 'string' && audioObj.data.trim()) {
+			const fallbackMime = resolveAudioMime('', audioObj.format || 'mp3');
+			const { mimeType, dataUrl } = normalizeDataUrl(audioObj.data, fallbackMime, 'audio');
+			const filename = ensureFilenameWithExtension(
+				typeof part.filename === 'string' ? part.filename : undefined,
+				'audio',
+				mimeType,
+				audioObj.format,
+			);
+			return {
+				type: 'file',
+				file: {
+					filename,
+					file_data: dataUrl,
+				},
+				...preserved,
+			};
+		}
+		return part;
+	}
+
+	if (part.type === 'video_url') {
+		const rawUrl =
+			typeof part.video_url === 'string'
+				? part.video_url
+				: (part.video_url as { url?: string } | undefined)?.url;
+		if (typeof rawUrl === 'string' && rawUrl.startsWith('data:')) {
+			const { mimeType, dataUrl } = normalizeDataUrl(rawUrl, 'video/mp4', 'video');
+			return {
+				type: 'file',
+				file: {
+					filename: ensureFilenameWithExtension(undefined, 'video', mimeType),
+					file_data: dataUrl,
+				},
+				...preserved,
+			};
+		}
+		return part;
+	}
+
+	if (part.type === 'image_url') {
+		const isStr = typeof part.image_url === 'string';
+		const rawUrl = isStr
+			? (part.image_url as string)
+			: (part.image_url as { url?: string; detail?: string } | undefined)?.url;
+		const detail =
+			!isStr && typeof part.image_url === 'object' && part.image_url !== null
+				? (part.image_url as { detail?: string }).detail
+				: undefined;
+
+		if (typeof rawUrl === 'string' && rawUrl.startsWith('data:')) {
+			const match = rawUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/i);
+			if (match) {
+				const rawMime = cleanMimeType(match[1]);
+				if (!rawMime.startsWith('image/')) {
+					const mediaKind = rawMime.startsWith('audio/')
+						? 'audio'
+						: rawMime.startsWith('video/')
+							? 'video'
+							: 'file';
+					const stem = mediaKind === 'audio' ? 'audio' : mediaKind === 'video' ? 'video' : 'document';
+					const { mimeType, dataUrl } = normalizeDataUrl(rawUrl, rawMime, mediaKind);
+					return {
+						type: 'file',
+						file: {
+							filename: ensureFilenameWithExtension(undefined, stem, mimeType),
+							file_data: dataUrl,
+						},
+						...preserved,
+					};
+				}
+			}
+		}
+
+		if (isStr) {
+			return {
+				type: 'image_url',
+				image_url: { url: rawUrl, ...(detail ? { detail } : {}) },
+				...preserved,
+			};
+		}
+		return part;
+	}
+
+	if (part.type === 'file') {
+		const nested =
+			typeof part.file === 'object' && part.file !== null
+				? (part.file as Record<string, unknown>)
+				: undefined;
+
+		if (nested) {
+			const rawName = typeof nested.filename === 'string' ? nested.filename : undefined;
+			if (typeof nested.file_data === 'string' && nested.file_data.trim()) {
+				const { mimeType, dataUrl } = normalizeDataUrl(
+					nested.file_data,
+					String(nested.media_type || nested.mime_type || nested.mimeType || 'application/octet-stream'),
+				);
+				return {
+					type: 'file',
+					file: {
+						filename: ensureFilenameWithExtension(rawName, 'document', mimeType),
+						file_data: dataUrl,
+					},
+					...preserved,
+				};
+			}
+			if (typeof nested.data === 'string' && nested.data.trim()) {
+				const rawMime = String(
+					nested.media_type || nested.mime_type || nested.mimeType || 'application/octet-stream',
+				);
+				const { mimeType, dataUrl } = normalizeDataUrl(nested.data, rawMime);
+				return {
+					type: 'file',
+					file: {
+						filename: ensureFilenameWithExtension(rawName, 'document', mimeType),
+						file_data: dataUrl,
+					},
+					...preserved,
+				};
+			}
+		}
+
+		const flatName = typeof part.filename === 'string' ? part.filename : undefined;
+		if (typeof part.file_data === 'string' && part.file_data.trim()) {
+			const { mimeType, dataUrl } = normalizeDataUrl(
+				part.file_data,
+				String(part.media_type || part.mime_type || part.mimeType || part.mediaType || 'application/octet-stream'),
+			);
+			return {
+				type: 'file',
+				file: {
+					filename: ensureFilenameWithExtension(flatName, 'document', mimeType),
+					file_data: dataUrl,
+				},
+				...preserved,
+			};
+		}
+		if (typeof part.data === 'string' && part.data.trim()) {
+			const rawMime = String(
+				part.media_type || part.mime_type || part.mimeType || part.mediaType || 'application/octet-stream',
+			);
+			const { mimeType, dataUrl } = normalizeDataUrl(part.data, rawMime);
+			return {
+				type: 'file',
+				file: {
+					filename: ensureFilenameWithExtension(flatName, 'document', mimeType),
+					file_data: dataUrl,
+				},
+				...preserved,
+			};
+		}
+		return part;
+	}
+
+	if (part.type === 'audio' || part.type === 'video' || part.type === 'media') {
+		if (typeof part.data === 'string' && part.data.trim()) {
+			const rawMime = cleanMimeType(
+				String(part.mime_type || part.mimeType || part.media_type || part.mediaType || ''),
+			);
+			if (rawMime.startsWith('image/')) {
+				const dataUrl = part.data.trim().startsWith('data:')
+					? part.data.trim()
+					: `data:${rawMime};base64,${part.data.trim()}`;
+				return {
+					type: 'image_url',
+					image_url: { url: dataUrl },
+					...preserved,
+				};
+			}
+			const mediaKind: 'audio' | 'video' | 'file' =
+				part.type === 'audio' || rawMime.startsWith('audio/')
+					? 'audio'
+					: part.type === 'video' || rawMime.startsWith('video/')
+						? 'video'
+						: 'file';
+			const stem = mediaKind === 'audio' ? 'audio' : mediaKind === 'video' ? 'video' : 'document';
+			const fallbackMime =
+				mediaKind === 'audio'
+					? resolveAudioMime(rawMime, '')
+					: mediaKind === 'video'
+						? resolveVideoMime(rawMime, '')
+						: resolveFileMime(rawMime, '');
+			const { mimeType, dataUrl } = normalizeDataUrl(part.data, fallbackMime, mediaKind);
+			const rawName = typeof part.filename === 'string' ? part.filename : undefined;
+			return {
+				type: 'file',
+				file: {
+					filename: ensureFilenameWithExtension(rawName, stem, mimeType),
+					file_data: dataUrl,
+				},
+				...preserved,
+			};
+		}
+	}
+
+	return part;
+}
+
+export function normalizeMessagesForVercelGateway(messages: ChatMessage[]): ChatMessage[] {
+	for (const msg of messages) {
+		if (!msg || typeof msg !== 'object') continue;
+		if (Array.isArray(msg.content)) {
+			msg.content = msg.content.map((part) => normalizeContentPartForVercelGateway(part));
+		}
+	}
+	return messages;
 }
 
 export async function searchVercelModels(
@@ -582,6 +999,7 @@ export async function searchVercelModels(
 	options: {
 		modelType?: string;
 		multimodalOnly?: boolean;
+		imageGenerationOnly?: boolean;
 		filter?: string;
 		fallbackModels?: Array<{ id: string; name: string; description?: string }>;
 	} = {},
@@ -618,14 +1036,21 @@ export async function searchVercelModels(
 		models = options.fallbackModels;
 	}
 
-	if (options.modelType) {
+	if (options.imageGenerationOnly) {
+		models = models.filter((m) => {
+			if (!m.type) return true;
+			const tags: string[] = Array.isArray(m.tags) ? m.tags : [];
+			const outputs: string[] = Array.isArray(m.modalities?.output) ? m.modalities.output : [];
+			return m.type === 'image' || tags.includes('image-generation') || outputs.includes('image');
+		});
+	} else if (options.modelType) {
 		models = models.filter((m) => !m.type || m.type === options.modelType);
 	}
 
 	if (options.multimodalOnly) {
 		models = models.filter((m) => {
-			const inputs: string[] = m.modalities?.input || [];
-			const tags: string[] = m.tags || [];
+			const inputs: string[] = Array.isArray(m.modalities?.input) ? m.modalities.input : [];
+			const tags: string[] = Array.isArray(m.tags) ? m.tags : [];
 			return (
 				inputs.includes('image') ||
 				inputs.includes('pdf') ||
@@ -633,7 +1058,9 @@ export async function searchVercelModels(
 				inputs.includes('audio') ||
 				inputs.includes('video') ||
 				tags.includes('vision') ||
-				tags.includes('file-input')
+				tags.includes('file-input') ||
+				tags.includes('audio-input') ||
+				tags.includes('video-input')
 			);
 		});
 	}
@@ -643,13 +1070,15 @@ export async function searchVercelModels(
 		const title = m.name && m.name !== id ? `${m.name} (${id})` : id;
 
 		const badges: string[] = [];
-		if (m.pricing?.input && m.pricing?.output) {
-			const inM = (parseFloat(m.pricing.input) * 1_000_000).toFixed(2);
-			const outM = (parseFloat(m.pricing.output) * 1_000_000).toFixed(2);
-			badges.push(`$${inM}/$${outM}/1M`);
-		} else if (m.pricing?.input) {
-			const inM = (parseFloat(m.pricing.input) * 1_000_000).toFixed(2);
-			badges.push(`$${inM}/1M`);
+		const inputRate = m.pricing?.input !== undefined ? parseFloat(m.pricing.input) : NaN;
+		const outputRate = m.pricing?.output !== undefined ? parseFloat(m.pricing.output) : NaN;
+		const imageRate = m.pricing?.image !== undefined ? parseFloat(m.pricing.image) : NaN;
+		if (!Number.isNaN(inputRate) && !Number.isNaN(outputRate)) {
+			badges.push(`$${(inputRate * 1_000_000).toFixed(2)}/$${(outputRate * 1_000_000).toFixed(2)}/1M`);
+		} else if (!Number.isNaN(inputRate)) {
+			badges.push(`$${(inputRate * 1_000_000).toFixed(2)}/1M`);
+		} else if (!Number.isNaN(imageRate) && imageRate > 0) {
+			badges.push(`$${imageRate.toFixed(3)}/img`);
 		}
 		if (m.zdr && m.zdr !== 'none') badges.push(`ZDR:${m.zdr}`);
 		if (m.context_window) badges.push(`${Math.round(m.context_window / 1000)}k ctx`);
@@ -694,11 +1123,12 @@ export async function loadVercelModelEndpoints(
 
 	let model = '';
 	try {
-		const raw = context.getNodeParameter('model', 0) as any;
+		const raw = context.getCurrentNodeParameter('model') as any;
 		model = typeof raw === 'object' && raw !== null && 'value' in raw ? String(raw.value || '') : String(raw || '');
-	} catch {
+	} catch {}
+	if (!model.trim()) {
 		try {
-			const raw = context.getCurrentNodeParameter('model') as any;
+			const raw = context.getNodeParameter('model', 0) as any;
 			model = typeof raw === 'object' && raw !== null && 'value' in raw ? String(raw.value || '') : String(raw || '');
 		} catch {}
 	}
@@ -751,23 +1181,22 @@ export async function loadVercelModelEndpoints(
 			const slug = ep.provider_name || '';
 			if (!slug) continue;
 
-			const promptPerM = ep.pricing?.prompt
-				? (parseFloat(ep.pricing.prompt) * 1_000_000).toFixed(2)
-				: '';
-			const compPerM = ep.pricing?.completion
-				? (parseFloat(ep.pricing.completion) * 1_000_000).toFixed(2)
-				: '';
+			const promptNum = ep.pricing?.prompt !== undefined ? parseFloat(ep.pricing.prompt) : NaN;
+			const compNum = ep.pricing?.completion !== undefined ? parseFloat(ep.pricing.completion) : NaN;
+			const promptPerM = !Number.isNaN(promptNum) ? (promptNum * 1_000_000).toFixed(2) : '';
+			const compPerM = !Number.isNaN(compNum) ? (compNum * 1_000_000).toFixed(2) : '';
 			const pricingStr = promptPerM && compPerM ? ` ($${promptPerM}/$${compPerM} per 1M)` : '';
 
-			const cacheRead = ep.pricing?.input_cache_read
-				? `$${(parseFloat(ep.pricing.input_cache_read) * 1_000_000).toFixed(2)} read`
-				: '';
-			const cacheWrite = ep.pricing?.input_cache_write
-				? `$${(parseFloat(ep.pricing.input_cache_write) * 1_000_000).toFixed(2)} write`
-				: '';
+			const cacheReadNum =
+				ep.pricing?.input_cache_read !== undefined ? parseFloat(ep.pricing.input_cache_read) : NaN;
+			const cacheWriteNum =
+				ep.pricing?.input_cache_write !== undefined ? parseFloat(ep.pricing.input_cache_write) : NaN;
+			const cacheRead = !Number.isNaN(cacheReadNum) ? `$${(cacheReadNum * 1_000_000).toFixed(2)} read` : '';
+			const cacheWrite = !Number.isNaN(cacheWriteNum) ? `$${(cacheWriteNum * 1_000_000).toFixed(2)} write` : '';
 			const cacheStr = cacheRead || cacheWrite ? ` | Cache: ${[cacheRead, cacheWrite].filter(Boolean).join('/')}` : '';
 
 			const flags: string[] = [];
+			if (ep.status !== undefined && ep.status !== 0) flags.push('Degraded');
 			if (ep.has_zdr) flags.push('ZDR');
 			if (ep.has_no_training) flags.push('No-Train');
 			if (ep.supports_implicit_caching) flags.push('Implicit-Cache');

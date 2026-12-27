@@ -17,13 +17,13 @@ import {
 } from '../shared/vercelGatewayHelpers';
 
 const DEFAULT_FALLBACK_IMAGE_MODELS = [
-	{ id: 'google/gemini-3.1-flash-image-preview', name: 'Google: Gemini 3.1 Flash Image Preview' },
+	{ id: 'google/gemini-3.1-flash-image', name: 'Google: Gemini 3.1 Flash Image' },
 	{ id: 'openai/gpt-image-2', name: 'OpenAI: GPT Image 2' },
 	{ id: 'bfl/flux-2-pro', name: 'Black Forest Labs: FLUX 2 Pro' },
 ];
 
 export function isImageOnlyModelId(modelId: string): boolean {
-	return /(flux|recraft|imagen|gpt-image|dall-e|seedream|grok-imagine|bfl\/|ideogram|mai-image|minimax\/.*image)/i.test(
+	return /(flux|recraft|imagen|gpt-image|dall-e|seedream|grok-imagine|bfl\/|ideogram|mai-image|minimax\/.*image|kling-image|klingai\/.*image|muse-image|topaz\/wonder)/i.test(
 		modelId,
 	);
 }
@@ -192,6 +192,14 @@ export class VercelAiGatewayImage implements INodeType {
 						description: 'Whether to return a simplified version of the response instead of the raw data',
 					},
 					{
+						displayName: 'Fallback Models',
+						name: 'fallbackModels',
+						type: 'string',
+						default: '',
+						placeholder: 'bfl/flux-2-pro, openai/gpt-image-2',
+						description: 'Comma- or newline-separated backup image models tried automatically if the primary model fails (must match endpoint type)',
+					},
+					{
 						displayName: 'Zero Data Retention (ZDR)',
 						name: 'zeroDataRetention',
 						type: 'boolean',
@@ -228,7 +236,7 @@ export class VercelAiGatewayImage implements INodeType {
 		listSearch: {
 			async searchModels(this: ILoadOptionsFunctions, filter?: string): Promise<INodeListSearchResult> {
 				return searchVercelModels(this, {
-					modelType: 'image',
+					imageGenerationOnly: true,
 					filter,
 					fallbackModels: DEFAULT_FALLBACK_IMAGE_MODELS,
 				});
@@ -269,6 +277,14 @@ export class VercelAiGatewayImage implements INodeType {
 						const rawUrls = this.getNodeParameter('referenceUrls', i, '');
 						referenceUrls.push(...extractMediaUrls(rawUrls));
 					}
+				}
+
+				if (mode === 'imageToImage' && referenceUrls.length === 0) {
+					throw new NodeOperationError(
+						this.getNode(),
+						'Image-to-Image mode requires at least one reference image (binary property or URL)',
+						{ itemIndex: i },
+					);
 				}
 
 				const useChatApi =
@@ -328,10 +344,14 @@ export class VercelAiGatewayImage implements INodeType {
 						}
 					}
 				} else {
+					const isEdit = mode === 'imageToImage' && referenceUrls.length > 0;
 					const body: Record<string, any> = {
 						model,
 						prompt,
 					};
+					if (isEdit) {
+						body.images = referenceUrls.map((url) => ({ image_url: url }));
+					}
 					if (options.size && options.size !== 'auto') body.size = options.size;
 					if (options.numImages && options.numImages > 1) body.n = options.numImages;
 					if (Object.keys(compiled.gateway).length > 0) {
@@ -340,7 +360,7 @@ export class VercelAiGatewayImage implements INodeType {
 
 					rawResponse = await this.helpers.request({
 						method: 'POST',
-						url: `${baseUrl}/images/generations`,
+						url: `${baseUrl}/${isEdit ? 'images/edits' : 'images/generations'}`,
 						headers: {
 							Authorization: `Bearer ${credentials.apiKey}`,
 							'Content-Type': 'application/json',
@@ -374,9 +394,14 @@ export class VercelAiGatewayImage implements INodeType {
 				}
 
 				if (collectedImages.length === 0) {
-					throw new NodeOperationError(this.getNode(), 'Vercel AI Gateway returned no generated images', {
-						itemIndex: i,
-					});
+					const detail = textSummary ? ` Model reply: ${textSummary.slice(0, 300)}` : '';
+					throw new NodeOperationError(
+						this.getNode(),
+						`Vercel AI Gateway returned no generated images.${detail}`,
+						{
+							itemIndex: i,
+						},
+					);
 				}
 
 				const outBinaryProperty = options.outputBinaryPropertyName || 'data';

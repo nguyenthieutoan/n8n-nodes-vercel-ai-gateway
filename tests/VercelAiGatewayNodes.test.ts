@@ -72,7 +72,6 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 					}),
 					body: expect.objectContaining({
 						model: 'anthropic/claude-sonnet-4.6',
-						caching: 'auto',
 						messages: [
 							{ role: 'system', content: 'You are concise.' },
 							{ role: 'user', content: 'Summarize OKRs' },
@@ -92,7 +91,7 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 			);
 		});
 
-		it('executes analyze with binary PDF using Vercel file.data + media_type schema', async () => {
+		it('executes analyze with binary PDF using Vercel file.filename + file.file_data schema', async () => {
 			const ctx = mock<IExecuteFunctions>();
 			const pdfBytes = Buffer.from('%PDF-1.7 sample bytes', 'utf8');
 			ctx.getInputData.mockReturnValue([
@@ -126,9 +125,48 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 			expect(callBody.messages[0].content[1]).toEqual({
 				type: 'file',
 				file: {
-					data: pdfBytes.toString('base64'),
-					media_type: 'application/pdf',
 					filename: 'contract.pdf',
+					file_data: `data:application/pdf;base64,${pdfBytes.toString('base64')}`,
+				},
+			});
+		});
+
+		it('executes analyze with binary audio and video URL using Vercel file.filename + file.file_data schema', async () => {
+			const ctx = mock<IExecuteFunctions>();
+			const audioBytes = Buffer.from('ID3-audio-bytes', 'utf8');
+			ctx.getInputData.mockReturnValue([
+				{ json: {}, binary: { data: { data: '', mimeType: 'audio/mpeg', fileExtension: 'mp3', fileName: 'voice.mp3' } } },
+			]);
+			ctx.getCredentials.mockResolvedValue(mockCreds);
+			ctx.helpers = {
+				request: jest.fn().mockResolvedValue({ id: 'gen_audio', choices: [] }),
+				assertBinaryData: jest.fn().mockReturnValue({
+					mimeType: 'audio/mpeg',
+					fileExtension: 'mp3',
+					fileName: 'voice.mp3',
+				}),
+				getBinaryDataBuffer: jest.fn().mockResolvedValue(audioBytes),
+			} as any;
+			ctx.getNodeParameter.mockImplementation((name: string) => {
+				if (name === 'operation') return 'analyze';
+				if (name === 'model') return 'google/gemini-2.5-flash';
+				if (name === 'prompt') return 'Transcribe audio';
+				if (name === 'mediaSource') return 'binary';
+				if (name === 'contentType') return 'audio';
+				if (name === 'allBinaries') return false;
+				if (name === 'binaryPropertyName') return 'data';
+				if (name === 'systemPrompt') return 'You are a transcriber.';
+				if (name === 'options') return { cachingStrategy: 'auto' };
+				return undefined;
+			});
+
+			await node.execute.call(ctx);
+			const callBody = (ctx.helpers.request as jest.Mock).mock.calls[0][0].body;
+			expect(callBody.messages[1].content[1]).toEqual({
+				type: 'file',
+				file: {
+					filename: 'voice.mp3',
+					file_data: `data:audio/mpeg;base64,${audioBytes.toString('base64')}`,
 				},
 			});
 		});
@@ -183,6 +221,19 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 			expect(providers[1].name).toContain('ZDR');
 			expect(providers[1].name).toContain('No-Train');
 			expect(providers[1].name).toContain('Explicit-Cache');
+		});
+
+		it('declares loadOptionsDependsOn with model.value on all nodes with providerEndpoint dropdowns', () => {
+			const nodesWithProviders = [
+				new VercelAiGateway(),
+				new VercelAiGatewayChatModel(),
+				new EmbeddingsVercelAiGateway(),
+			];
+			for (const n of nodesWithProviders) {
+				const optionsProp = n.description.properties.find((p) => p.name === 'options');
+				const providerProp = (optionsProp?.options as any[])?.find((o) => o.name === 'providerEndpoint');
+				expect(providerProp?.typeOptions?.loadOptionsDependsOn).toContain('model.value');
+			}
 		});
 	});
 
@@ -329,6 +380,34 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 			});
 			expect(out[0][0].json.isAmbiguous).toBe(true); // minConfidence 0.72 < 0.80
 		});
+		it('handles refusal answers in Decisions by flagging ambiguity and setting confidence to 0', async () => {
+			const node = new VercelAiGatewayDecisions();
+			const ctx = mock<IExecuteFunctions>();
+			ctx.getInputData.mockReturnValue([{ json: { text: 'ambiguous' } }]);
+			ctx.getCredentials.mockResolvedValue(mockCreds);
+			ctx.helpers = {
+				request: jest.fn().mockResolvedValue({
+					model: 'openai/gpt-6-luna-decisions',
+					answers: [{ type: 'refusal', name: 'safe_check' }],
+				}),
+			} as any;
+			ctx.getNodeParameter.mockImplementation((name: string) => {
+				if (name === 'model') return 'openai/gpt-6-luna-decisions';
+				if (name === 'stateMode') return 'currentItem';
+				if (name === 'questionMode') return 'builder';
+				if (name === 'questionsBuilder') {
+					return { question: [{ name: 'safe_check', type: 'predicate', instructions: 'Check safety' }] };
+				}
+				if (name === 'options') return { simplify: true, flagAmbiguity: true, ambiguityThreshold: 0.7 };
+				return undefined;
+			});
+
+			const out = await node.execute.call(ctx);
+			expect(out[0][0].json.verdict).toEqual({ safe_check: null });
+			expect(out[0][0].json.confidence).toBe(0);
+			expect(out[0][0].json.hasRefusal).toBe(true);
+			expect(out[0][0].json.isAmbiguous).toBe(true);
+		});
 	});
 
 	describe('VercelAiGatewayImage Node', () => {
@@ -365,6 +444,67 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 			expect(out[0][0].json.model).toBe('openai/gpt-image-2');
 		});
 
+		it('routes image-only model in imageToImage mode to /v1/images/edits with images array', async () => {
+			const node = new VercelAiGatewayImage();
+			const srcBytes = Buffer.from('source-png');
+			const outBytes = Buffer.from('edited-png');
+			const ctx = mock<IExecuteFunctions>();
+			ctx.getInputData.mockReturnValue([{ json: {} }]);
+			ctx.getCredentials.mockResolvedValue(mockCreds);
+			ctx.helpers = {
+				request: jest.fn().mockResolvedValue({
+					data: [{ b64_json: outBytes.toString('base64'), media_type: 'image/png' }],
+				}),
+				assertBinaryData: jest.fn().mockReturnValue({ mimeType: 'image/png' }),
+				getBinaryDataBuffer: jest.fn().mockResolvedValue(srcBytes),
+				prepareBinaryData: jest.fn().mockResolvedValue({ data: 'prepared-binary', mimeType: 'image/png' }),
+			} as any;
+			ctx.getNodeParameter.mockImplementation((name: string) => {
+				if (name === 'model') return { mode: 'list', value: 'openai/gpt-image-2' };
+				if (name === 'prompt') return 'Make it watercolor';
+				if (name === 'apiMode') return 'auto';
+				if (name === 'mode') return 'imageToImage';
+				if (name === 'referenceSource') return 'binary';
+				if (name === 'binaryPropertyName') return 'data';
+				if (name === 'options') return { simplify: true };
+				return undefined;
+			});
+
+			await node.execute.call(ctx);
+			expect(ctx.helpers.request).toHaveBeenCalledWith(
+				expect.objectContaining({
+					method: 'POST',
+					url: 'https://ai-gateway.vercel.sh/v1/images/edits',
+					body: expect.objectContaining({
+						model: 'openai/gpt-image-2',
+						prompt: 'Make it watercolor',
+						images: [{ image_url: `data:image/png;base64,${srcBytes.toString('base64')}` }],
+					}),
+				}),
+			);
+		});
+
+		it('discovers both image-only and multimodal image-generation models in searchModels', async () => {
+			const node = new VercelAiGatewayImage();
+			const ctx = mock<ILoadOptionsFunctions>();
+			ctx.getCredentials.mockResolvedValue(mockCreds);
+			ctx.helpers = {
+				request: jest.fn().mockResolvedValue({
+					data: [
+						{ id: 'openai/gpt-image-2', name: 'GPT Image 2', type: 'image', tags: ['image-generation'] },
+						{ id: 'google/gemini-3.1-flash-image', name: 'Gemini 3.1 Flash Image', type: 'language', tags: ['image-generation', 'vision'] },
+						{ id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6', type: 'language', tags: ['vision'] },
+					],
+				}),
+			} as any;
+
+			const res = await node.methods.listSearch.searchModels.call(ctx);
+			expect(res.results.map((r) => r.value)).toEqual([
+				'google/gemini-3.1-flash-image',
+				'openai/gpt-image-2',
+			]);
+		});
+
 		it('routes multimodal image LLM (Gemini) to /v1/chat/completions with modalities:["text","image"]', async () => {
 			const node = new VercelAiGatewayImage();
 			const imgBytes = Buffer.from('gemini-img-bytes');
@@ -390,7 +530,7 @@ describe('n8n-nodes-vercel-ai-gateway Suite', () => {
 				prepareBinaryData: jest.fn().mockResolvedValue({ data: 'prepared-binary', mimeType: 'image/png' }),
 			} as any;
 			ctx.getNodeParameter.mockImplementation((name: string) => {
-				if (name === 'model') return { mode: 'list', value: 'google/gemini-3.1-flash-image-preview' };
+				if (name === 'model') return { mode: 'list', value: 'google/gemini-3.1-flash-image' };
 				if (name === 'prompt') return 'Sunset over river';
 				if (name === 'apiMode') return 'auto';
 				if (name === 'mode') return 'textToImage';
